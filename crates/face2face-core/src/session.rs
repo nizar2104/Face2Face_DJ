@@ -106,6 +106,7 @@ impl Session {
     pub fn apply(&self, event: SourceEvent) {
         match event {
             SourceEvent::Status(status) => {
+                tracing::info!("{}: {}", status.software, status.reader_status);
                 let text: Arc<str> = Message::SourceStatus {
                     software: status.software.clone(),
                     software_version: status.software_version.clone(),

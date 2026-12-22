@@ -56,6 +56,9 @@ export function Sender({ link, initialSource, initialPartner, onSwitchRole }: Pr
       setError(null);
     };
     const start = (): void => {
+      // A status asked for before leaving may answer "no Sender" after it:
+      // starting one then would share the decks from the start screen.
+      if (cancelled) return;
       startSender(link, source, code).then(started, fail);
     };
     start();

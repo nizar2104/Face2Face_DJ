@@ -98,6 +98,12 @@ see [SOURCES.md](SOURCES.md).
 | Decks appear, then "Disconnected – showing last known" | The network dropped. The app reconnects by itself when it is back. |
 | It links, but the other window shows nothing of yours | Your own source is not delivering: look at the status at the top left of your window, and at [SOURCES.md](SOURCES.md). |
 
+If something else goes wrong, the app keeps a log of the last seven days, one
+file a day, with times in UTC:
+
+- macOS: `~/Library/Logs/app.face2facedj.desktop`
+- Windows: `%LOCALAPPDATA%\app.face2facedj.desktop\logs`
+
 ## What the pairing code does and does not do
 
 Without your code nobody on the network can read your decks from the app, and

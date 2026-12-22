@@ -8,8 +8,15 @@ use face2face_core::protocol::{DEFAULT_PORT, LINK_PORTS};
 use face2face_core::net::addresses::{local_addresses, LocalAddress};
 use face2face_core::sender::{Access, Sender, SenderInfo};
 use face2face_core::sources::SourceKind;
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::Mutex;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::fmt;
+use tracing_subscriber::prelude::*;
+
+/// Days of log files to keep; older ones are deleted.
+const LOG_FILES: usize = 7;
 
 #[derive(Default)]
 struct AppState {
@@ -82,9 +89,50 @@ fn network_addresses() -> Vec<LocalAddress> {
     local_addresses()
 }
 
+/// Logs to the terminal and to a file a day in the system's log folder for
+/// this app (docs/SETUP.md says where), so that a failure at a gig can be
+/// looked into afterwards. `RUST_LOG` changes what is logged. Without a
+/// writable folder the app runs all the same, and logs to the terminal only.
+fn start_logging(app: &tauri::App) {
+    let file = app.path().app_log_dir().map_err(|error| error.to_string()).and_then(|folder| {
+        RollingFileAppender::builder()
+            .rotation(Rotation::DAILY)
+            .filename_prefix("face2face-dj")
+            .filename_suffix("log")
+            .max_log_files(LOG_FILES)
+            .build(folder)
+            .map_err(|error| error.to_string())
+    });
+    let (file, problem) = match file {
+        Ok(file) => (Some(fmt::layer().with_ansi(false).with_writer(file)), None),
+        Err(problem) => (None, Some(problem)),
+    };
+    let wanted = std::env::var("RUST_LOG").ok().and_then(|wanted| wanted.parse::<Targets>().ok());
+    tracing_subscriber::registry()
+        .with(wanted.unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO)))
+        .with(fmt::layer())
+        .with(file)
+        .init();
+
+    // A panic is otherwise printed to stderr, which an installed app does not have.
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!("{panic}");
+        print(panic);
+    }));
+
+    tracing::info!("Face2Face DJ {} on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+    if let Some(problem) = problem {
+        tracing::warn!("no log file: {problem}");
+    }
+}
+
 fn main() {
-    tracing_subscriber::fmt::init();
     tauri::Builder::default()
+        .setup(|app| {
+            start_logging(app);
+            Ok(())
+        })
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![start_sender, stop_sender, sender_status, mock_command, network_addresses])
         .run(tauri::generate_context!())

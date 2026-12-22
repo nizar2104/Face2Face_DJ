@@ -58,7 +58,7 @@ pub async fn serve(
                     let pairing = pairing.clone();
                     connections.spawn(async move {
                         if let Err(error) = handle_viewer(stream, peer, session, identity, pairing).await {
-                            tracing::debug!("viewer {peer} dropped: {error:#}");
+                            tracing::info!("viewer {peer} dropped: {error:#}");
                         }
                     });
                 }
@@ -164,7 +164,7 @@ async fn handle_viewer(
                                     None => false,
                                 };
                                 if !paired {
-                                    tracing::warn!("viewer {peer} ({name}) sent a wrong pairing code");
+                                    tracing::warn!("viewer {peer} sent a wrong pairing code");
                                     let message = "Wrong pairing code. Check the code shown on your partner's laptop.";
                                     return refuse(&mut sink, "pairing_failed", message.to_string()).await;
                                 }

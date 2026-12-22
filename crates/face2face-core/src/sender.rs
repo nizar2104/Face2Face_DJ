@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Context;
 use serde::Serialize;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::net::pairing::{Pairing, MIN_CODE_LENGTH};
@@ -56,6 +56,9 @@ pub struct Sender {
     source: SourceKind,
     /// The handle for mock commands, when the source is the mock.
     mock: Option<MockHandle>,
+    /// Watches the reader, and ends it once `keep_reading` is dropped (see [`supervise`]).
+    supervisor: JoinHandle<()>,
+    keep_reading: Option<oneshot::Sender<()>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -115,7 +118,7 @@ impl Decks {
     }
 }
 
-/// Aborts the task it holds when dropped, so stopping the supervisor stops the reader.
+/// Aborts the task it holds when dropped, so the reader never outlives its supervisor.
 struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -127,22 +130,36 @@ impl Drop for AbortOnDrop {
 /// Watches the running reader. A reader that ends by itself (it panicked)
 /// would leave the decks frozen while heartbeats still say "connected": the
 /// Viewers are told it stopped, and a reader for real software is started again.
+///
+/// Once the other end of `stop` is dropped, ends the reader and returns when it has let go of its
+/// port or device, so that the next Sender can open it at once.
 async fn supervise(
     kind: SourceKind,
     reader: JoinHandle<()>,
     events: mpsc::UnboundedSender<SourceEvent>,
     session: Arc<Session>,
+    mut stop: oneshot::Receiver<()>,
 ) {
     let mut running = AbortOnDrop(reader);
     loop {
-        let ended = (&mut running.0).await;
+        let ended = tokio::select! {
+            ended = &mut running.0 => ended,
+            _ = &mut stop => {
+                running.0.abort();
+                let _ = (&mut running.0).await;
+                return;
+            }
+        };
         tracing::error!("the {kind:?} reader stopped: {ended:?}");
         if let Some(mut status) = session.source_status() {
             status.connected = false;
             status.reader_status = "the reader stopped; restarting".to_string();
             session.apply(SourceEvent::Status(status));
         }
-        tokio::time::sleep(READER_RESTART_DELAY).await;
+        tokio::select! {
+            () = tokio::time::sleep(READER_RESTART_DELAY) => {}
+            _ = &mut stop => return,
+        }
         // The mock cannot be rebuilt here (its command handle is already out).
         let Some(reader) = kind.reader() else { return };
         running = AbortOnDrop(reader.spawn(events.clone()));
@@ -237,10 +254,12 @@ impl Sender {
 
         let pump_session = Arc::clone(&session);
         let reader_name = reader.name();
+        // Started here, not inside the supervisor's task: a mock command
+        // issued right after `start` must find the reader already wired up.
+        let reader = reader.spawn(events_tx.clone());
+        let (keep_reading, stop) = oneshot::channel();
+        let supervisor = tokio::spawn(supervise(source, reader, events_tx, Arc::clone(&session), stop));
         let tasks = vec![
-            // Started here, not inside the supervisor's task: a mock command
-            // issued right after `start` must find the reader already wired up.
-            tokio::spawn(supervise(source, reader.spawn(events_tx.clone()), events_tx, Arc::clone(&session))),
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
                     pump_session.apply(event);
@@ -249,7 +268,7 @@ impl Sender {
             tokio::spawn(serve(listener, Arc::clone(&session), Arc::new(identity(name)), access.pairing())),
         ];
         tracing::info!("sender listening on {}, reading {reader_name}", listener_address);
-        Ok(Self { port, partner_port, session, source, mock, tasks })
+        Ok(Self { port, partner_port, session, source, mock, supervisor, keep_reading: Some(keep_reading), tasks })
     }
 
     pub fn port(&self) -> u16 {
@@ -278,8 +297,11 @@ impl Sender {
         }
     }
 
-    /// Stops everything and waits until the port is free again.
+    /// Stops everything and waits until the ports are free again: this
+    /// Sender's own, and whatever its reader was listening on.
     pub async fn stop(mut self) {
+        self.keep_reading = None;
+        let _ = (&mut self.supervisor).await;
         for task in std::mem::take(&mut self.tasks) {
             task.abort();
             let _ = task.await;
@@ -292,5 +314,46 @@ impl Drop for Sender {
         for task in &self.tasks {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A reader that takes a moment to let go of what it holds (a port, say).
+    struct SlowToLetGo(Arc<AtomicBool>);
+
+    impl Drop for SlowToLetGo {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(200));
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl DeckSource for SlowToLetGo {
+        fn name(&self) -> &'static str {
+            "slow to let go"
+        }
+
+        fn spawn(self: Box<Self>, _events: mpsc::UnboundedSender<SourceEvent>) -> JoinHandle<()> {
+            tokio::spawn(async move {
+                let _held = self;
+                std::future::pending::<()>().await;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn stop_waits_until_the_reader_has_let_go() {
+        let released = Arc::new(AtomicBool::new(false));
+        let decks = Decks::Reader(SourceKind::Traktor, Box::new(SlowToLetGo(Arc::clone(&released))));
+        let sender = Sender::listen(0, decks, Access::ThisComputer).await.expect("starts");
+        tokio::time::sleep(Duration::from_millis(50)).await; // the reader is running
+        sender.stop().await;
+        assert!(released.load(Ordering::SeqCst), "the reader still holds its port after stop()");
     }
 }

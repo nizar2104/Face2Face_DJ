@@ -18,6 +18,7 @@
 //! while playing, so a jump inside a playing track (hot cue, loop, seek) shows
 //! up to a second late.
 
+use std::future::IntoFuture;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -231,20 +232,21 @@ impl DeckSource for TraktorSource {
             if reported {
                 lock(&reader).board.status(status(false, 2, "waiting for Traktor".to_string()));
             }
-            let ticking = Arc::clone(&reader);
-            let ticker = tokio::spawn(async move {
-                let mut ticks = tokio::time::interval(TICK);
-                ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-                loop {
-                    ticks.tick().await;
-                    lock(&ticking).board.tick();
+            let mut ticks = tokio::time::interval(TICK);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let app = Router::new().fallback(handle).with_state(Arc::clone(&reader));
+            let mut serving = std::pin::pin!(axum::serve(listener, app).into_future());
+            loop {
+                tokio::select! {
+                    ended = &mut serving => {
+                        if let Err(error) = ended {
+                            tracing::warn!("Traktor receiver stopped: {error}");
+                        }
+                        return;
+                    }
+                    _ = ticks.tick() => lock(&reader).board.tick(),
                 }
-            });
-            let app = Router::new().fallback(handle).with_state(reader);
-            if let Err(error) = axum::serve(listener, app).await {
-                tracing::warn!("Traktor receiver stopped: {error}");
             }
-            ticker.abort();
         })
     }
 }
@@ -392,6 +394,38 @@ mod tests {
         let sent = drain(&mut events);
         task.abort();
         assert!(sent.iter().any(|event| matches!(event, SourceEvent::TrackLoaded { deck: 1, meta, .. } if meta.title == "Neon Tide")));
+    }
+
+    /// Traktor keeps its connection open between reports. If it outlived the
+    /// reader, Traktor would go on reporting to the old one after a restart.
+    #[tokio::test]
+    async fn nothing_of_the_reader_is_left_once_it_is_stopped() {
+        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.expect("a free port");
+        let listen = probe.local_addr().expect("an address");
+        drop(probe);
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let task = Box::new(TraktorSource { listen }).spawn(tx);
+        let mut stream = loop {
+            match TcpStream::connect(listen).await {
+                Ok(stream) => break stream,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        };
+        let request = b"POST /updateMasterClock HTTP/1.1\r\nHost: localhost:8080\r\nContent-Length: 2\r\n\r\n{}";
+        stream.write_all(request).await.expect("writes");
+        let mut start = [0u8; 12];
+        stream.read_exact(&mut start).await.expect("an answer");
+        assert_eq!(&start, b"HTTP/1.1 204");
+
+        task.abort();
+        let _ = task.await;
+        let limit = std::time::Duration::from_secs(2);
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(limit, stream.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "Traktor's connection is still open");
+        // The channel ends when the last task holding the reader is gone.
+        let ended = tokio::time::timeout(limit, async { while events.recv().await.is_some() {} }).await;
+        assert!(ended.is_ok(), "a task still holds the reader");
     }
 
     #[tokio::test]
