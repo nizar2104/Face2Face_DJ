@@ -16,6 +16,7 @@
     "tauri": "npm run tauri -w app --",
     "mock-sender": "node tools/mock-sender/main.ts",
     "test": "node --test \"app/src/**/*.test.ts\" \"tools/**/*.test.ts\"",
+    "test:screens": "npm run test:screens -w app --",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
