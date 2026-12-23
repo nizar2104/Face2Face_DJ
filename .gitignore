@@ -2,6 +2,7 @@ node_modules/
 dist/
 target/
 app/src-tauri/gen/
+app/test-results/
 *.log
 .DS_Store
 Thumbs.db

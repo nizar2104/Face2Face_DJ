@@ -126,6 +126,7 @@ runs, choose **View only**, press **Partner**, and enter `127.0.0.1` and that co
 
 ```sh
 npm test                # TypeScript unit + integration tests (Node's test runner)
+npm run test:screens    # the screens in a real browser; needs Google Chrome installed
 npm run typecheck
 npm run build           # production build of the UI
 cargo test              # Rust unit + integration tests
@@ -143,6 +144,7 @@ app/                  the desktop app
     waveform/         canvas drawing
     views/            RoleSelect, Viewer, Sender, PartnerSetup
     components/       DeckCard, WaveformView, StatusBar, KeyBadge
+  e2e/                screen tests (Playwright), run against tools/mock-sender
   src-tauri/          Tauri shell: commands that call face2face-core
 crates/face2face-core/  Rust core: protocol, sources (mock, traktor, rekordbox, prolink,
                         mixxx), waveform (synthetic), session, net (transport), sender

@@ -17,5 +17,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["app/src", "app/vite.config.ts", "tools"]
+  "include": ["app/src", "app/e2e", "app/vite.config.ts", "app/playwright.config.ts", "tools"]
 }

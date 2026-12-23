@@ -75,6 +75,18 @@ test('React is only woken when something it renders changed', () => {
   assert.equal(notified(), before + 3);
 });
 
+test('React is woken once when a waveform can first be drawn', () => {
+  const { store, notified } = makeStore();
+  store.handleMessage(loaded(1));
+  const before = notified();
+  const chunk = (offset: number): Uint8Array =>
+    encodeWaveformChunk({ waveformId: 'wf', kind: 'detail', offset, total: 6, payload: Uint8Array.of(1, 2, 3) });
+  store.handleBinary(chunk(0)); // "Loading waveform…" goes away
+  assert.equal(notified(), before + 1);
+  store.handleBinary(chunk(3)); // the canvas picks this up by itself
+  assert.equal(notified(), before + 1);
+});
+
 test('master deck lookup', () => {
   const { store } = makeStore();
   assert.equal(store.masterDeck(), null);
